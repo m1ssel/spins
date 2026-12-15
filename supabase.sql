@@ -67,6 +67,8 @@ create table if not exists public.spins_spotify (
   last_poll_at   timestamptz,
   error          text                        -- 'reconnect' when Spotify revoked access
 );
+-- Spotify rate-limited track lookups until then (the poller leaves them alone meanwhile).
+alter table public.spins_spotify add column if not exists limited_until timestamptz;
 
 /* ---------- credited artists of a track (public Spotify data, shared by all users) ---------- */
 -- The archive names only one artist per play; feats come from here. Filled by the background poller

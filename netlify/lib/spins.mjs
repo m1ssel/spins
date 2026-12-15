@@ -69,7 +69,12 @@ async function spotify(acc, url) {
     const tok = await accessToken(acc, i > 0);
     const r = await fetch(url, { headers: { Authorization: `Bearer ${tok}` } });
     if (r.status === 401) continue;
-    if (r.status === 429) { await new Promise(s => setTimeout(s, (Number(r.headers.get('Retry-After')) || 2) * 1000)); continue; }
+    if (r.status === 429) {
+      const wait = (Number(r.headers.get('Retry-After')) || 2) * 1000;
+      if (wait > 10000) throw new Error(`Spotify rate limited for ${Math.round(wait / 1000)}s`);
+      await new Promise(s => setTimeout(s, wait));
+      continue;
+    }
     if (!r.ok) throw new Error(`Spotify ${r.status}`);
     return r.json();
   }
@@ -113,25 +118,29 @@ const saveTracks = rows => rows.length
 
 // The archive names one artist per play. Look up every credited artist of the tracks in a user's history,
 // a slice per run within the time budget; stops early when Spotify rate-limits (the next run continues).
+// Spotify's limits for apps in development mode are tight and a breach can block an endpoint for a day,
+// so this goes slowly: a few requests per run, and nothing at all while a block is in force.
+const ENRICH_REQUESTS = 3;
 export async function enrich(acc, budgetMs) {
+  if (acc.limited_until && Date.parse(acc.limited_until) > Date.now()) return { done: 0, left: -1, batch: true, stopped: `blocked until ${acc.limited_until}` };
   const deadline = Date.now() + budgetMs;
+  let requests = 0;
   const missing = await rest('rpc/spins_missing_tracks', { method: 'POST', body: { p_user: acc.user_id, p_limit: 2000 }, prefer: 'return=representation' });
   const uris = missing.map(x => (typeof x === 'string' ? x : Object.values(x)[0]));
   let done = 0, batch = acc.noBatch ? false : true;
   let stopped = '';
   const get = async url => {
-    for (;;) {
-      const r = await fetch(url, { headers: { Authorization: `Bearer ${await accessToken(acc)}` } });
-      if (r.status !== 429) return r;
-      // Wait out a short rate limit if the budget allows, otherwise leave the rest to the next run.
-      const wait = (Number(r.headers.get('Retry-After')) || 5) * 1000;
-      if (Date.now() + wait > deadline - 1000) { const e = new Error(`rate limited for ${wait / 1000}s`); e.limited = true; throw e; }
-      await new Promise(res => setTimeout(res, wait));
-    }
+    requests++;
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${await accessToken(acc)}` } });
+    if (r.status !== 429) return r;
+    // Stop at the first rate limit; a long one is remembered so no run touches Spotify until it ends.
+    const wait = (Number(r.headers.get('Retry-After')) || 60) * 1000;
+    if (wait > 60000) await patchAccount(acc.user_id, { limited_until: new Date(Date.now() + wait).toISOString() });
+    const e = new Error(`rate limited for ${Math.round(wait / 1000)}s`); e.limited = true; throw e;
   };
   const toRow = t => ({ uri: t.uri, artists: (t.artists || []).map(a => a.name) });
   try {
-    for (let i = 0; i < uris.length && Date.now() < deadline; ) {
+    for (let i = 0; i < uris.length && Date.now() < deadline && requests < (batch ? ENRICH_REQUESTS : ENRICH_REQUESTS * 10); ) {
       if (batch) {
         const chunk = uris.slice(i, i + 50);
         const r = await get(`https://api.spotify.com/v1/tracks?ids=${chunk.map(u => u.split(':')[2]).join(',')}`);
@@ -146,7 +155,7 @@ export async function enrich(acc, budgetMs) {
         throw new Error(`Spotify ${r.status}`);
       }
       // One by one, a few at a time (some app tiers have no batch endpoint).
-      const chunk = uris.slice(i, i + 5);
+      const chunk = uris.slice(i, i + 2);
       const rows = await Promise.all(chunk.map(async u => {
         const r = await get(`https://api.spotify.com/v1/tracks/${u.split(':')[2]}`);
         if (r.ok) return toRow(await r.json());

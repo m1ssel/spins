@@ -66,7 +66,12 @@ export async function api(path, tries = 3) {
     const tok = await cloud.accessToken();
     const r = await fetch(path.startsWith('http') ? path : API + path, { headers: { Authorization: `Bearer ${tok}` } });
     if (r.status === 401) { cloud.token = null; continue; }
-    if (r.status === 429) { await new Promise(s => setTimeout(s, (Number(r.headers.get('Retry-After')) || 2) * 1000)); continue; }
+    if (r.status === 429) {
+      const wait = (Number(r.headers.get('Retry-After')) || 2) * 1000;
+      if (wait > 10000) { const e = new Error('Spotify временно ограничил запросы'); e.status = 429; throw e; }
+      await new Promise(s => setTimeout(s, wait));
+      continue;
+    }
     if (!r.ok) { const e = new Error(`Spotify ${r.status}`); e.status = r.status; throw e; }
     return r.status === 204 ? null : r.json();
   }
