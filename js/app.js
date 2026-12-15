@@ -9,6 +9,7 @@ const app = $('#app');
 const state = {
   plays: [],          // sorted by ts
   rules: [],
+  credits: new Map(), // track uri → all credited artists
   R: S.compileRules([]),
   range: localStorage.getItem('spins.range') || '4w',
   topTab: 'tracks',
@@ -26,12 +27,13 @@ async function loadAll() {
     .filter(p => !(p.s === 'api' && p.ts <= archiveMax) && !(p.s === 'b' && hasExt))
     .sort((a, b) => a.ts - b.ts);
   state.rules = await db.getAll('rules');
-  state.R = S.compileRules(state.rules);
+  state.credits = new Map((await db.getAll('tracks')).filter(t => t.artists?.length).map(t => [t.uri, t.artists]));
+  state.R = S.compileRules(state.rules, state.credits);
   state.ver++;
 }
 async function reloadRules() {
   state.rules = await db.getAll('rules');
-  state.R = S.compileRules(state.rules);
+  state.R = S.compileRules(state.rules, state.credits);
   state.ver++;
 }
 function agg(range = state.range) {
@@ -91,7 +93,11 @@ async function hydrate(root) {
   if (!sp.isConnected() || !navigator.onLine) return;
   try {
     const missing = uris.filter(u => u.startsWith('spotify:track:') && !metas.has(u));
-    if (missing.length) for (const m of await sp.fetchTrackMeta(missing)) metas.set(m.key, m);
+    if (missing.length) {
+      const got = await sp.fetchTrackMeta(missing);
+      for (const m of got) metas.set(m.key, m);
+      cloud.saveTracks(got.filter(m => m.artists.length).map(m => ({ uri: m.key, artists: m.artists.map(a => a.name) }))).catch(() => {});
+    }
     if (run !== hydrateRun) return;
     paint();
     for (const e of artistEls) {
@@ -658,12 +664,12 @@ async function syncNow(loud = false) {
       const j = await cloud.serverSync();
       if (j.error && loud) toast(j.error === 'reconnect' ? 'Spotify отозвал доступ — переподключите в настройках' : 'Сервер: ' + j.error, 4000);
     }
-    const sig = rulesSig(), before = state.plays.length;
+    const sig = rulesSig(), before = state.plays.length, credits = state.credits.size;
     await cloud.pull();
     await loadAll();
     const added = state.plays.length - before;
     if (loud) toast(added ? `Добавлено ${num(added)} прослушиваний` : 'Новых прослушиваний нет');
-    return added || (sig !== rulesSig() ? 1 : 0);
+    return added || (sig !== rulesSig() || credits !== state.credits.size ? 1 : 0);
   } catch (e) {
     if (loud) toast('Не удалось обновить: ' + e.message, 4000);
     console.warn(e);
@@ -717,13 +723,48 @@ async function route() {
   hydrate(app);
 }
 
+// The period row scrolls sideways with the mouse too: plain wheel and click-and-drag (touch scrolls natively).
+let chipDrag = null, chipDragged = false;
+addEventListener('wheel', e => {
+  const row = e.target.closest?.('.chips');
+  if (!row || e.shiftKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return;
+  const max = row.scrollWidth - row.clientWidth;
+  if (max <= 0 || (e.deltaY < 0 && row.scrollLeft <= 0) || (e.deltaY > 0 && row.scrollLeft >= max - 1)) return;
+  row.scrollLeft += e.deltaY;
+  e.preventDefault();
+}, { passive: false });
+app.addEventListener('pointerdown', e => {
+  const row = e.target.closest('.chips');
+  if (!row || e.pointerType !== 'mouse' || e.button !== 0) return;
+  chipDrag = { row, x: e.clientX, left: row.scrollLeft };
+  chipDragged = false;
+});
+addEventListener('pointermove', e => {
+  if (!chipDrag) return;
+  const dx = e.clientX - chipDrag.x;
+  if (!chipDragged && Math.abs(dx) < 5) return;
+  chipDragged = true;
+  chipDrag.row.classList.add('dragging');
+  chipDrag.row.scrollLeft = chipDrag.left - dx;
+});
+addEventListener('pointerup', () => {
+  if (!chipDrag) return;
+  chipDrag.row.classList.remove('dragging');
+  chipDrag = null;
+});
+// A drag must not also pick the period under the mouse.
+app.addEventListener('click', e => {
+  if (chipDragged && e.target.closest('.chips')) { e.stopPropagation(); e.preventDefault(); }
+  chipDragged = false;
+}, true);
+
 app.addEventListener('click', e => {
   const chip = e.target.closest('[data-range]');
   if (chip) {
     state.range = chip.dataset.range;
     localStorage.setItem('spins.range', state.range);
-    const y = scrollY;
-    route().then(() => scrollTo(0, y));
+    const y = scrollY, left = chip.parentElement.scrollLeft;
+    route().then(() => { scrollTo(0, y); const row = $('.chips', app); if (row) row.scrollLeft = left; });
     return;
   }
   const btn = e.target.closest('[data-act]');

@@ -1,5 +1,5 @@
 // Network first for the app's own files (always fresh when online), cache fallback when offline.
-const VERSION = 'spins-v2';
+const VERSION = 'spins-v3';
 const SHELL = [
   './', 'index.html', 'styles.css', 'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png',
   'js/app.js', 'js/db.js', 'js/util.js', 'js/stats.js', 'js/spotify.js', 'js/importer.js', 'js/cloud.js', 'js/config.js',

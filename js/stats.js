@@ -9,19 +9,32 @@ export const norm = s => (s || '').trim().toLowerCase();
 export const trackKey = p => p.u || `${norm(p.t)}::${norm(p.a)}`;
 export const albumKey = (al, a) => `${norm(al)}::${norm(a)}`;
 
-export function compileRules(rules) {
+// credits: Map(track uri → every artist credited on it). The archive only names one artist per play,
+// so feats come from this map (filled from Spotify track data); without an entry the play's own artist counts.
+export function compileRules(rules, credits = new Map()) {
   const track = new Map(), artist = new Map();
   for (const r of rules) (r.kind === 'track' ? track : artist).set(r.key, r);
-  return { track, artist, list: rules };
+  return { track, artist, list: rules, credits };
 }
 
 // Effective title/artists of a play after rules.
 export function resolve(p, R) {
   const tr = R.track.get(trackKey(p));
   if (tr) return { t: tr.rename || p.t, artists: tr.targets.map(x => x.name), rule: tr };
-  const ar = R.artist.get(norm(p.a));
-  if (ar) return { t: p.t, artists: ar.targets.map(x => x.name), rule: ar };
-  return { t: p.t, artists: [p.a], rule: null };
+  const base = (p.u && R.credits.get(p.u)) || [p.a];
+  let rule = null;
+  const out = [];
+  for (const n of base) {
+    const ar = R.artist.get(norm(n));
+    if (ar) { rule = rule || ar; out.push(...ar.targets.map(x => x.name)); } else out.push(n);
+  }
+  // The uploader account (album artist in the archive) may not be among the credited artists.
+  if (!rule) {
+    const up = R.artist.get(norm(p.a));
+    if (up) return { t: p.t, artists: up.targets.map(x => x.name), rule: up };
+  }
+  const seen = new Set();
+  return { t: p.t, artists: out.filter(n => !seen.has(norm(n)) && seen.add(norm(n))), rule };
 }
 
 const DAY = 86400000;

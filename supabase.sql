@@ -68,11 +68,32 @@ create table if not exists public.spins_spotify (
   error          text                        -- 'reconnect' when Spotify revoked access
 );
 
+/* ---------- credited artists of a track (public Spotify data, shared by all users) ---------- */
+-- The archive names only one artist per play; feats come from here. Filled by the background poller
+-- (and by the app when it looks up covers). artists = [] marks a track Spotify no longer has.
+create table if not exists public.spins_tracks (
+  uri     text primary key,
+  artists jsonb not null,  -- ["Artist", "Feat artist", ...]
+  seq     bigint not null default nextval('public.spins_seq')
+);
+create index if not exists spins_tracks_seq on public.spins_tracks (seq);
+
+-- Track URIs in a user's history that have no artists yet (for the poller).
+create or replace function public.spins_missing_tracks(p_user uuid, p_limit integer) returns setof text
+language sql stable security definer set search_path = public as $$
+  select distinct p.u from public.spins_plays p
+  where p.user_id = p_user and p.u like 'spotify:track:%'
+    and not exists (select 1 from public.spins_tracks t where t.uri = p.u)
+  limit p_limit
+$$;
+revoke execute on function public.spins_missing_tracks(uuid, integer) from public, anon, authenticated;
+
 /* ---------- row level security ---------- */
 alter table public.spins_plays   enable row level security;
 alter table public.spins_rules   enable row level security;
 alter table public.spins_state   enable row level security;
 alter table public.spins_spotify enable row level security;
+alter table public.spins_tracks  enable row level security;
 
 drop policy if exists "spins own plays" on public.spins_plays;
 create policy "spins own plays" on public.spins_plays for all to authenticated
@@ -93,11 +114,18 @@ create policy "spins own spotify" on public.spins_spotify for all to authenticat
   using (user_id = auth.uid() and public.woody_is_approved())
   with check (user_id = auth.uid() and public.woody_is_approved());
 
+drop policy if exists "spins read tracks" on public.spins_tracks;
+create policy "spins read tracks" on public.spins_tracks for select to authenticated using (public.woody_is_approved());
+drop policy if exists "spins add tracks" on public.spins_tracks;
+create policy "spins add tracks" on public.spins_tracks for insert to authenticated with check (public.woody_is_approved());
+
 grant select, insert, update, delete on public.spins_plays, public.spins_rules, public.spins_spotify to authenticated;
+grant select, insert on public.spins_tracks to authenticated;
 grant select on public.spins_state to authenticated;
 grant usage on sequence public.spins_seq to authenticated;
 -- The background poller (Netlify functions) uses the service role; newer projects don't grant it by default.
-grant select, insert, update, delete on public.spins_plays, public.spins_rules, public.spins_state, public.spins_spotify to service_role;
+grant select, insert, update, delete on public.spins_plays, public.spins_rules, public.spins_state, public.spins_spotify, public.spins_tracks to service_role;
+grant execute on function public.spins_missing_tracks(uuid, integer) to service_role;
 grant usage on sequence public.spins_seq to service_role;
 
 /* ---------- RPCs ---------- */

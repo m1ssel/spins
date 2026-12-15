@@ -78,7 +78,7 @@ async function spotify(acc, url) {
 
 // Collect everything played since the last poll (paged, oldest first) into spins_plays.
 export async function poll(acc) {
-  const rows = [];
+  const rows = [], tracks = new Map();
   let after = acc.last_played_at || 0;
   let newest = after;
   for (let page = 0; page < 10; page++) {
@@ -94,15 +94,66 @@ export async function poll(acc) {
         user_id: acc.user_id, id: `${ts}|${t.uri}`, ts, ms: t.duration_ms, t: t.name, a: t.artists?.[0]?.name || '?',
         al: t.album?.name || '', u: t.uri, s: 'api', sk: 0,
       });
+      if (t.artists?.length) tracks.set(t.uri, { uri: t.uri, artists: t.artists.map(a => a.name) });
     }
     const next = Number(j.cursors?.after);
     if (!after || items.length < 50 || !next || next <= after) break; // first ever poll: just the last 50
     after = next;
   }
   if (rows.length) await rest('spins_plays?on_conflict=user_id,id', { method: 'POST', body: rows, prefer: 'resolution=ignore-duplicates,return=minimal' });
+  await saveTracks([...tracks.values()]);
   await patchAccount(acc.user_id, { last_played_at: newest, last_poll_at: new Date().toISOString() });
   acc.last_played_at = newest;
   return rows.length;
+}
+
+const saveTracks = rows => rows.length
+  ? rest('spins_tracks?on_conflict=uri', { method: 'POST', body: rows, prefer: 'resolution=ignore-duplicates,return=minimal' })
+  : null;
+
+// The archive names one artist per play. Look up every credited artist of the tracks in a user's history,
+// a slice per run within the time budget; stops early when Spotify rate-limits (the next run continues).
+export async function enrich(acc, budgetMs) {
+  const deadline = Date.now() + budgetMs;
+  const missing = await rest('rpc/spins_missing_tracks', { method: 'POST', body: { p_user: acc.user_id, p_limit: 2000 }, prefer: 'return=representation' });
+  const uris = missing.map(x => (typeof x === 'string' ? x : Object.values(x)[0]));
+  let done = 0, batch = acc.noBatch ? false : true;
+  const get = async url => {
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${await accessToken(acc)}` } });
+    if (r.status === 429) { const e = new Error('rate limited'); e.limited = true; throw e; }
+    return r;
+  };
+  const toRow = t => ({ uri: t.uri, artists: (t.artists || []).map(a => a.name) });
+  try {
+    for (let i = 0; i < uris.length && Date.now() < deadline; ) {
+      if (batch) {
+        const chunk = uris.slice(i, i + 50);
+        const r = await get(`https://api.spotify.com/v1/tracks?ids=${chunk.map(u => u.split(':')[2]).join(',')}`);
+        if (r.ok) {
+          const j = await r.json();
+          // Unknown tracks come back as null: remember them with no artists so they are not asked again.
+          await saveTracks(chunk.map((u, k) => (j.tracks?.[k] ? toRow(j.tracks[k]) : { uri: u, artists: [] })));
+          done += chunk.length; i += chunk.length;
+          continue;
+        }
+        if (r.status === 400 || r.status === 403 || r.status === 404) { batch = false; acc.noBatch = true; continue; }
+        throw new Error(`Spotify ${r.status}`);
+      }
+      // One by one, a few at a time (some app tiers have no batch endpoint).
+      const chunk = uris.slice(i, i + 5);
+      const rows = await Promise.all(chunk.map(async u => {
+        const r = await get(`https://api.spotify.com/v1/tracks/${u.split(':')[2]}`);
+        if (r.ok) return toRow(await r.json());
+        if (r.status === 400 || r.status === 404) return { uri: u, artists: [] };
+        throw new Error(`Spotify ${r.status}`);
+      }));
+      await saveTracks(rows);
+      done += chunk.length; i += chunk.length;
+    }
+  } catch (e) {
+    if (!e.limited) throw e;
+  }
+  return { done, left: uris.length - done, batch };
 }
 
 export const json = (body, status = 200) => new Response(JSON.stringify(body), {

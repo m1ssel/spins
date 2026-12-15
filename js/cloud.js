@@ -102,6 +102,17 @@ export const cloud = {
       await db.kvSet('cloud.ruleSeq', rseq);
       if (data.length < PAGE) break;
     }
+    // Credited artists of tracks (shared by everyone, filled by the server from Spotify).
+    let tseq = await db.kvGet('cloud.trackSeq', 0);
+    for (;;) {
+      const { data, error } = await this.client.from('spins_tracks').select('uri,artists,seq').gt('seq', tseq).order('seq').limit(PAGE);
+      if (error) throw error;
+      if (!data.length) break;
+      await db.putMany('tracks', data.map(({ seq: _, ...t }) => t));
+      tseq = data[data.length - 1].seq;
+      await db.kvSet('cloud.trackSeq', tseq);
+      if (data.length < PAGE) break;
+    }
     await this.loadSpotify();
     await db.kvSet('lastSync', Date.now());
     return added;
@@ -127,6 +138,14 @@ export const cloud = {
     const now = await db.kvGet('cloud.outbox', {});
     for (const id of ids) if (now[id] === outbox[id] || JSON.stringify(now[id]) === JSON.stringify(outbox[id])) delete now[id];
     await db.kvSet('cloud.outbox', now);
+  },
+
+  // Track artists the app looked up itself (for covers): share them so nobody fetches them again.
+  async saveTracks(rows) {
+    if (!rows.length) return;
+    await db.putMany('tracks', rows);
+    const { error } = await this.client.from('spins_tracks').upsert(rows, { onConflict: 'uri', ignoreDuplicates: true });
+    if (error) throw error;
   },
 
   // Archive import goes straight to the cloud; the following pull brings it into the local cache.
@@ -206,5 +225,6 @@ async function queue(id, change) {
 async function clearLocal() {
   await db.clear('plays');
   await db.clear('rules');
-  for (const k of ['cloud.playSeq', 'cloud.ruleSeq', 'cloud.epoch', 'cloud.outbox', 'archiveMax', 'hasExtended', 'lastSync', 'cloud.approved', 'cloud.spotify']) await db.kvSet(k, null);
+  await db.clear('tracks');
+  for (const k of ['cloud.trackSeq', 'cloud.playSeq', 'cloud.ruleSeq', 'cloud.epoch', 'cloud.outbox', 'archiveMax', 'hasExtended', 'lastSync', 'cloud.approved', 'cloud.spotify']) await db.kvSet(k, null);
 }

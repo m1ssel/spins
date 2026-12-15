@@ -1,18 +1,22 @@
-// IndexedDB wrapper. Stores: plays (listening history), rules (artist remaps), meta (Spotify covers/ids cache), kv (settings).
+// IndexedDB wrapper. Stores: plays (listening history), rules (artist remaps), meta (Spotify covers/ids cache),
+// tracks (all credited artists of a track, from the cloud), kv (settings).
 const DB_NAME = 'spins';
-const DB_VER = 1;
+const DB_VER = 2;
 let dbp;
 
 export function open() {
   if (!dbp) dbp = new Promise((res, rej) => {
     const r = indexedDB.open(DB_NAME, DB_VER);
-    r.onupgradeneeded = () => {
+    r.onupgradeneeded = e => {
       const d = r.result;
-      const p = d.createObjectStore('plays', { keyPath: 'id' });
-      p.createIndex('ts', 'ts');
-      d.createObjectStore('rules', { keyPath: 'id' });
-      d.createObjectStore('meta', { keyPath: 'key' });
-      d.createObjectStore('kv');
+      if (e.oldVersion < 1) {
+        const p = d.createObjectStore('plays', { keyPath: 'id' });
+        p.createIndex('ts', 'ts');
+        d.createObjectStore('rules', { keyPath: 'id' });
+        d.createObjectStore('meta', { keyPath: 'key' });
+        d.createObjectStore('kv');
+      }
+      if (e.oldVersion < 2) d.createObjectStore('tracks', { keyPath: 'uri' });
     };
     r.onsuccess = () => res(r.result);
     r.onerror = () => rej(r.error);

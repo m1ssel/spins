@@ -42,6 +42,8 @@ main { padding: 0 12px; display: flex; flex-direction: column; gap: 12px; }
 /* range chips */
 .chips { display: flex; gap: 8px; overflow-x: auto; padding: 8px 16px 12px; scrollbar-width: none; position: sticky; top: 0; z-index: 5; background: linear-gradient(var(--bg) 80%, transparent); }
 .chips::-webkit-scrollbar { display: none; }
+.chips.dragging { cursor: grabbing; user-select: none; }
+.chips.dragging .chip { pointer-events: none; }
 .chip { flex: none; border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 7px 14px; cursor: pointer; font-size: 14px; }
 .chip.on { background: var(--text); color: var(--bg); border-color: var(--text); font-weight: 600; }
 
