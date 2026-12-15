@@ -21,7 +21,7 @@ export default async () => {
     if (left < 2000) break;
     try {
       const r = await enrich(acc, left / (accounts.length - k));
-      if (r.done || r.left) console.log(`spins: ${acc.user_id.slice(0, 8)} artists ${r.done} looked up, ${r.left} left${r.batch ? '' : ' (one by one)'}`);
+      if (r.done || r.left) console.log(`spins: ${acc.user_id.slice(0, 8)} artists ${r.done} looked up, ${r.left} left${r.batch ? '' : ' (one by one)'}${r.stopped ? `, stopped: ${r.stopped}` : ''}`);
     } catch (e) {
       console.error(`spins: ${acc.user_id.slice(0, 8)} artists: ${e.message}`);
     }

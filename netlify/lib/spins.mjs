@@ -118,10 +118,16 @@ export async function enrich(acc, budgetMs) {
   const missing = await rest('rpc/spins_missing_tracks', { method: 'POST', body: { p_user: acc.user_id, p_limit: 2000 }, prefer: 'return=representation' });
   const uris = missing.map(x => (typeof x === 'string' ? x : Object.values(x)[0]));
   let done = 0, batch = acc.noBatch ? false : true;
+  let stopped = '';
   const get = async url => {
-    const r = await fetch(url, { headers: { Authorization: `Bearer ${await accessToken(acc)}` } });
-    if (r.status === 429) { const e = new Error('rate limited'); e.limited = true; throw e; }
-    return r;
+    for (;;) {
+      const r = await fetch(url, { headers: { Authorization: `Bearer ${await accessToken(acc)}` } });
+      if (r.status !== 429) return r;
+      // Wait out a short rate limit if the budget allows, otherwise leave the rest to the next run.
+      const wait = (Number(r.headers.get('Retry-After')) || 5) * 1000;
+      if (Date.now() + wait > deadline - 1000) { const e = new Error(`rate limited for ${wait / 1000}s`); e.limited = true; throw e; }
+      await new Promise(res => setTimeout(res, wait));
+    }
   };
   const toRow = t => ({ uri: t.uri, artists: (t.artists || []).map(a => a.name) });
   try {
@@ -152,8 +158,9 @@ export async function enrich(acc, budgetMs) {
     }
   } catch (e) {
     if (!e.limited) throw e;
+    stopped = e.message;
   }
-  return { done, left: uris.length - done, batch };
+  return { done, left: uris.length - done, batch, stopped };
 }
 
 export const json = (body, status = 200) => new Response(JSON.stringify(body), {
