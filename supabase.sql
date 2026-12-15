@@ -96,6 +96,9 @@ create policy "spins own spotify" on public.spins_spotify for all to authenticat
 grant select, insert, update, delete on public.spins_plays, public.spins_rules, public.spins_spotify to authenticated;
 grant select on public.spins_state to authenticated;
 grant usage on sequence public.spins_seq to authenticated;
+-- The background poller (Netlify functions) uses the service role; newer projects don't grant it by default.
+grant select, insert, update, delete on public.spins_plays, public.spins_rules, public.spins_state, public.spins_spotify to service_role;
+grant usage on sequence public.spins_seq to service_role;
 
 /* ---------- RPCs ---------- */
 -- After an archive import: remember how far the archive goes.
